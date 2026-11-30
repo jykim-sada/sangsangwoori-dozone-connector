@@ -114,4 +114,4 @@ async function sendToApp(appUrl, body) {
   const src = cfg.source || {};
   writeState(Object.assign({ lastRunAt: nowIso(), lastResult: `받음 ${out.received}·반영 ${out.applied}·못 찾음 ${out.unmatched.length}·결재 중 ${out.pending}`, lastError: '', lastErrorAt: '' }, src.type === 'bizbox' && !args.has('--sample') ? { login: 'ok', loginCheckedAt: nowIso(), loginError: '' } : {}));
   if (due) fs.writeFileSync(stamp, due.today); /* 성공했을 때만 "오늘 돌았다"로 적는다 (실패하면 5분 뒤 다시 시도) */
-})().catch(e => { const msg = String(e && e.message || e); log('실패: ' + msg); writeState(Object.assign({ lastError: msg, lastErrorAt: nowIso() }, /로그인 상태가 없거나 만료|로그인이 확인되지 않았습니다/.test(msg) ? { login: 'expired', loginCheckedAt: nowIso() } : {})); process.exit(1); });
+})().catch(e => { const msg0 = String(e && e.message || e); const msg = /has been closed/.test(msg0) ? '브라우저 창이 닫혀 멈췄습니다. 로그인 전에 창을 닫았다면 저장되지 않았으니 "연동 시험.bat"을 다시 실행하고, 끝날 때까지 브라우저 창을 닫지 마세요 (' + msg0.slice(0, 60) + ')' : msg0; log('실패: ' + msg); writeState(Object.assign({ lastError: msg, lastErrorAt: nowIso() }, /로그인 상태가 없거나 만료|로그인이 확인되지 않았습니다/.test(msg) ? { login: 'expired', loginCheckedAt: nowIso() } : {})); process.exit(1); });

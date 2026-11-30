@@ -65,10 +65,10 @@ async function readBizbox(src, opts) {
     if (await needLogin()) {
       if (!headed) throw new Error('그룹웨어 로그인 상태가 없거나 만료되었습니다. "연동 시험.bat"을 실행해 브라우저 창에서 직접 로그인하면 저장됩니다');
       await page.goto(base + '/gw/uat/uia/egovLoginUsr.do', { waitUntil: 'domcontentloaded' });
-      console.log('브라우저 창에서 그룹웨어에 로그인하세요 (2차 인증까지). 최대 3분 기다립니다…');
+      console.log('브라우저 창에서 그룹웨어에 로그인하세요 (2차 인증까지). 최대 3분 기다립니다… 브라우저 창은 직접 닫지 마세요. 다 읽으면 저절로 닫힙니다.');
       const t0 = Date.now(); while (Date.now() - t0 < 180000) { await page.waitForTimeout(2000); if (!(await needLogin())) break; }
       if (await needLogin()) throw new Error('3분 안에 로그인이 확인되지 않았습니다. "연동 시험.bat"을 다시 실행해 주세요');
-      await page.waitForTimeout(2000); await context.storageState({ path: stateFile }); console.log('로그인 상태를 저장했습니다. 다음부터는 자동으로 들어갑니다.');
+      await page.waitForTimeout(2000); await context.storageState({ path: stateFile }); console.log('로그인 상태를 저장했습니다. 다음부터는 자동으로 들어갑니다. 이어서 문서를 읽습니다(몇 분 걸릴 수 있음).'); try { fs.appendFileSync(path.join(__dirname, 'sync.log'), new Date().toISOString() + ' 그룹웨어 로그인 저장(연동 시험)' + String.fromCharCode(10)); } catch (e) {}
     }
     /* 2) 전체결재문서 목록 (최근 days 일, 지출결의서(계좌이체), 종결) */
     const days = Number(src.days || 60); const to = new Date(), from = new Date(Date.now() - days * 86400000);
