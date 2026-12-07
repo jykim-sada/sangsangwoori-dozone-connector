@@ -7,3 +7,4 @@ update.log
 .lastrun
 node_modules/
 items*.json
+amount-diag.txt

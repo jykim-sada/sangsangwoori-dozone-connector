@@ -62,7 +62,12 @@ function gitVersion() { try { const g = path.join(__dirname, '.git'); const head
 function tail(file, n) { try { const t = fs.readFileSync(path.join(__dirname, file), 'utf8'); return t.split(/\r?\n/).filter(l => l.trim()).slice(-n).map(l => l.slice(0, 160)).join('\n'); } catch (e) { return ''; } }
 async function pollApp() {
   const st = readState();
-  try { return await sendToApp(cfg.appUrl, { key: cfg.key, action: 'poll', state: { login: st.login || '', loginCheckedAt: st.loginCheckedAt || '', lastRunAt: st.lastRunAt || '', lastResult: st.lastResult || '', lastError: st.lastError || '', lastErrorAt: st.lastErrorAt || '', version: gitVersion(), mode: args.has('--only-requested') ? 'check' : 'daily', logTail: tail('sync.log', 12), updTail: tail('update.log', 4) } }); }
+  const state = { login: st.login || '', loginCheckedAt: st.loginCheckedAt || '', lastRunAt: st.lastRunAt || '', lastResult: st.lastResult || '', lastError: st.lastError || '', lastErrorAt: st.lastErrorAt || '', version: gitVersion(), mode: args.has('--only-requested') ? 'check' : 'daily', logTail: tail('sync.log', 12), updTail: tail('update.log', 4) };
+  /* 금액 진단(소득 문서인데 금액을 못 읽은 문서의 표 모양, 개인정보 가림)을 남는 자리만큼 같이 보낸다.
+     웹앱은 상태를 6000자에서 자르고(넘치면 JSON 이 깨져 카드가 빈다), 구글 저장 한도는 값 하나에 9KB(한글은 3바이트)라 둘 다 넘지 않게 줄인다 */
+  if (st.diag) { let dg = String(st.diag); const fits = () => { const j = JSON.stringify(Object.assign({}, state, { diag: dg })); return j.length <= 5800 && Buffer.byteLength(j, 'utf8') <= 8400; };
+    while (dg.length > 200 && !fits()) dg = dg.slice(0, Math.floor(dg.length * 0.85)); if (dg.length > 200 && fits()) state.diag = dg; }
+  try { return await sendToApp(cfg.appUrl, { key: cfg.key, action: 'poll', state }); }
   catch (e) { log('웹앱에 닿지 못함: ' + e.message); return {}; }
 }
 function dueNow(poll) {
@@ -116,5 +121,15 @@ async function sendToApp(appUrl, body) {
   try { fs.appendFileSync(logFile, sumLine + '\n'); } catch (e) { console.log(sumLine); }
   const src = cfg.source || {};
   writeState(Object.assign({ lastRunAt: nowIso(), lastResult: `받음 ${out.received}·반영 ${out.applied}·못 찾음 ${out.unmatched.length}·결재 중 ${out.pending}`, lastError: '', lastErrorAt: '' }, src.type === 'bizbox' && !args.has('--sample') ? { login: 'ok', loginCheckedAt: nowIso(), loginError: '' } : {}));
+  /* 금액 진단: 이번에 새로 읽은 소득 문서 중 금액을 못 읽은 문서(최근 3건)의 표 모양과 웹앱 판정. 이번에 소득 문서를 하나도 새로 읽지 않았으면 지난 진단을 그대로 둔다 */
+  const dg = src.type === 'bizbox' && !args.has('--sample') ? (require('./bizbox').getDiag() || null) : null;
+  if (dg && dg.cnt.income > 0) {
+    const verdict = no => { const m = out.matched.find(x => x.approvalNo === no); if (m) return '짝지음 ' + m.no; const u = out.unmatched.find(x => x.approvalNo === no); return u ? String(u.reason || '').slice(0, 60) : '결재 중·보류'; };
+    const c = dg.cnt; const lines = [`금액진단 ${nowIso().slice(0, 16)} 소득문서 새로 읽음 ${c.income}건: 줄 ${c.row || 0}·4칸줄 ${c.row4 || 0}·비율 ${c.ratio || 0}·이체합 ${c.transfer || 0}·0원 ${c.zero}·열기실패 ${c.failed}`];
+    dg.docs.slice(0, 3).forEach(d => { const s = d.sk || {}; lines.push(`- ${d.no} 첨부${d.files} 글자${s.len || 0} 표틀${s.frames || 0}${s.perm ? ' 권한없음' : ''} 말:${s.kw || '-'}${d.failed ? ' 실패:' + d.failed : ''} → ${verdict(d.no)}`); if (s.skel) lines.push(s.skel); });
+    const text = lines.join('\n'); lines.slice(0, 1).concat(dg.docs.slice(0, 3).map(d => '  ' + d.no + ' → ' + verdict(d.no))).forEach(l => log(l));
+    try { fs.writeFileSync(path.join(__dirname, 'amount-diag.txt'), text + '\n'); } catch (e) {}
+    writeState({ diag: text.slice(0, 2600), diagAt: nowIso() });
+  }
   if (due) fs.writeFileSync(stamp, due.today); /* 성공했을 때만 "오늘 돌았다"로 적는다 (실패하면 5분 뒤 다시 시도) */
 })().catch(e => { const msg0 = String(e && e.message || e); const msg = /has been closed/.test(msg0) ? '브라우저 창이 닫혀 멈췄습니다. 로그인 전에 창을 닫았다면 저장되지 않았으니 "연동 시험.bat"을 다시 실행하고, 끝날 때까지 브라우저 창을 닫지 마세요 (' + msg0.slice(0, 60) + ')' : msg0; log('실패: ' + msg); writeState(Object.assign({ lastError: msg, lastErrorAt: nowIso() }, /로그인 상태가 없거나 만료|로그인이 확인되지 않았습니다/.test(msg) ? { login: 'expired', loginCheckedAt: nowIso() } : {})); process.exit(1); });

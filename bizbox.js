@@ -16,7 +16,7 @@ const ymd = d => d.toISOString().slice(0, 10);
       원천징수가 0원인 문서(소액이라 세금이 없는 활동비 등)도 이 줄로 읽는다. 앞 줄(머리글)에 원천징수·소득세·세전·세후·실지급 같은 말이 있거나 비율이 8.8%·3.3%·22% 일 때만 채택해 예산(공급가액/부가세/합계) 줄과 섞이지 않게 한다.
    B) 화면의 숫자들 가운데 총액·원천징수·실지급 세 수의 비율 관계로 찾기 (값이 한 줄에 모여 있지 않은 양식).
    C) 계좌이체 표의 이체금액 합(=실지급액). 셀 안의 "(기타소득세 277,200)" 같은 표기가 있으면 더해 총액을 만든다. 겹친 표의 같은 줄은 한 번만 센다. 문서에 기타소득·사업소득·원천징수 같은 말이 있는 문서에만(일반 구매·공과금 이체 문서는 금액 0 → 보류).
-   결과 how: 'row' | 'ratio' | 'transfer' | '' (못 읽음) */
+   결과 how: 'row' | 'row4' | 'ratio' | 'transfer' | '' (못 읽음) */
 function extractInPage() {
   const norm = s => String(s || '').replace(/\s+/g, '');
   const numOf = t => { const m = /^\(?([\d,]+)\)?(원)?$/.exec(norm(t)); return m ? Number(m[1].replace(/,/g, '')) : NaN; };
@@ -34,6 +34,29 @@ function extractInPage() {
     if (!A || score > A.score || (score === A.score && vals[2] > A.c)) A = { a: vals[0], b: vals[1], c: vals[2], score };
   });
   if (A) return { gross: A.c, net: A.a, wh: A.b, execDate, how: 'row' };
+  /* A2) 소득세·지방소득세를 따로 적은 표 (2026-12-07): "지급액 | 소득세 | 지방소득세 | 실지급액" 처럼 한 줄에 숫자가 4~5개이고, 가장 큰 수 = 나머지 합인 줄.
+     순번(1, 2…)처럼 100 미만의 수는 뺀다. 표 머리글에 원천징수·소득세·실지급 같은 말이 있는 표만(예산 표와 섞이지 않게).
+     과세최저한으로 세금이 0원인 사람이 섞이면 전체 비율이 8.8% 가 아니어서 B 로도 못 읽던 문서들이다.
+     한 표에서 여러 줄이 맞으면: 나머지 줄의 합과 같은 줄(합계 줄)을 쓰고, 합계 줄이 없으면 모두 더한다(한 사람 금액만 보내지 않게) */
+  let A2 = null;
+  Array.from(document.querySelectorAll('table')).forEach(tb => {
+    const trs = Array.from(tb.rows || []).filter(tr => tr.closest('table') === tb);
+    if (!WH.test(norm(trs.map(tr => Array.from(tr.cells).filter(c => isNaN(numOf(c.textContent))).map(c => c.textContent).join('')).join('')))) return;
+    const q = [];
+    trs.forEach(tr => {
+      const vals = Array.from(tr.cells).map(c => numOf(c.textContent)).filter(v => !isNaN(v) && !(v > 0 && v < 100));
+      if (vals.length < 4 || vals.length > 5) return;
+      const c = Math.max.apply(null, vals); if (!(c > 0)) return;
+      const rest = vals.slice(); rest.splice(rest.indexOf(c), 1);
+      if (rest.reduce((s, v) => s + v, 0) !== c) return;
+      const a = Math.max.apply(null, rest); q.push({ a, b: c - a, c });
+    });
+    if (!q.length) return;
+    let r = q.find(x => q.filter(y => y !== x).reduce((s, y) => s + y.c, 0) === x.c && q.length > 1);
+    if (!r) r = q.length === 1 ? q[0] : q.reduce((s, x) => ({ a: s.a + x.a, b: s.b + x.b, c: s.c + x.c }), { a: 0, b: 0, c: 0 });
+    if (!A2 || r.c > A2.c) A2 = r;
+  });
+  if (A2) return { gross: A2.c, net: A2.a, wh: A2.b, execDate, how: 'row4' };
   const leaf = Array.from(document.querySelectorAll('td,th,span,div,p')).filter(x => x.children.length === 0 && norm(x.textContent).length < 40);
   const nums = [...new Set(leaf.map(x => numOf(x.textContent)).filter(v => v >= 1000))];
   let best = null;
@@ -49,6 +72,25 @@ function extractInPage() {
   if (net > 0 && /기타소득|사업소득|원천징수|원천세/.test(norm(document.body.innerText))) return { gross: net + wh, net, wh, execDate, how: 'transfer' };
   return { gross: 0, net: 0, wh: 0, execDate, how: '' };
 }
+
+/* 금액 진단(2026-12-07): 소득 문서(제목에 기타소득·강사비·인건비 등)인데 금액을 못 읽은 문서의 표 모양을 남긴다. 원인을 노트북 없이 보기 위함.
+   개인정보는 남기지 않는다: 숫자(금액)와 정해진 머리글 말(금액·소득세·실지급·합계 등)만 그대로 두고, 이름·은행·계좌·주민번호 같은 나머지 글자는 모두 · 나 # 로 바꾼다 */
+function skeletonInPage() {
+  const norm = s => String(s || '').replace(/\s+/g, '');
+  const LBL = /금액|소득세|지방세|원천|세액|세전|세후|부가세|세금|지급|합계|총액|총계|소계|이체|공제|차감|인원|단가|구분|수령|필요경비|과세|강사료|강의료|인건비|수당/;
+  const body = norm(document.body ? document.body.innerText : '');
+  const out = [];
+  Array.from(document.querySelectorAll('table')).forEach((tb, ti) => {
+    Array.from(tb.rows || []).forEach(tr => {
+      if (tr.closest('table') !== tb) return;
+      const cells = Array.from(tr.cells).map(c => { const t = norm(c.textContent); if (!t) return ''; if (/^\(?[\d,]+\)?원?$/.test(t)) return t.replace(/원$/, ''); if (/\d/.test(t) && /-/.test(t)) return '#'; if (t.length <= 14 && LBL.test(t)) return t; return '·'; });
+      if (cells.some(x => x && x !== '·')) out.push(ti + ':' + cells.join('|'));
+    });
+  });
+  return { len: body.length, perm: /열람할권한이없/.test(body), kw: (body.match(/기타소득|사업소득|원천징수|원천세|첨부/g) || []).filter((v, i, a) => a.indexOf(v) === i).join(','), frames: document.querySelectorAll('iframe').length, skel: out.slice(0, 40).join('\n').slice(0, 900) };
+}
+const INCOME_TITLE = /기타소득|사업소득|원천|강사|강의|인건비|매니저|활동비|수당|사례비/;
+let lastDiag = null; /* 마지막 실행의 금액 진단 (dozone-sync.js 가 sync.log·웹앱 카드 상태로 보낸다) */
 
 async function readBizbox(src, opts) {
   const { chromium } = require('playwright');
@@ -84,17 +126,24 @@ async function readBizbox(src, opts) {
           문서 3건을 동시에 열고, 화면이 그려지면 바로 읽어 시간을 줄인다. 진행 상황을 창에 표시한다 */
     const cacheFile = path.resolve(__dirname, src.cacheFile || 'bizbox-cache.json'); let cache = {};
     try { cache = JSON.parse(fs.readFileSync(cacheFile, 'utf8')) || {}; } catch (e) { cache = {}; }
-    const toRead = docs.filter(d => { const c = cache[txt(d.DOC_NO)]; return !(c && c.sts === txt(d.DOC_STS) && (c.gross > 0 || c.v === 2)); }); /* 금액을 못 읽은(0원) 문서는 새 읽기 방식(v2)으로 한 번 더 */
+    /* 다시 읽는 문서: 새 문서·상태가 바뀐 문서·지난번에 열지 못한 문서(failed). 0원으로 읽힌 소득 문서(제목 기준)는 읽기 방식 v3 로 한 번 더(금액 진단 포함).
+       예전에는 화면을 열다 실패해도 0원을 "읽음"으로 기억해 상태가 바뀔 때까지 다시 열지 않았다(2026-12-07 발견) */
+    const READER_V = 3;
+    const toRead = docs.filter(d => { const c = cache[txt(d.DOC_NO)]; if (!c || c.sts !== txt(d.DOC_STS) || c.failed) return true; if (c.gross > 0 || (c.v || 0) >= READER_V) return false; return c.v !== 2 || INCOME_TITLE.test(txt(d.DOC_TITLE)); });
     console.log(`상세 읽기: 새로 읽을 문서 ${toRead.length}건, 기억해 둔 문서 ${docs.length - toRead.length}건`);
-    const details = {}; let done = 0; const t0 = Date.now();
+    const details = {}; let done = 0; const t0 = Date.now(); const diagDocs = []; const diagCnt = { income: 0, row: 0, ratio: 0, transfer: 0, zero: 0, failed: 0 };
     async function readOne(pg, d) {
-      let detail = { gross: 0, net: 0, wh: 0, execDate: '', how: '' };
+      let detail = { gross: 0, net: 0, wh: 0, execDate: '', how: '' }; let failed = '', sk = null;
       try {
         await pg.goto(`${base}/eap/ea/docpop/EAAppDocViewPop.do?doc_id=${d.DOC_ID}&form_id=${d.FORM_ID}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-        await pg.waitForFunction(() => document.body && document.body.innerText.replace(/\s/g, '').length > 200, null, { timeout: 6000 }).catch(() => {});
+        const loaded = await pg.waitForFunction(() => document.body && document.body.innerText.replace(/\s/g, '').length > 200, null, { timeout: 10000 }).then(() => true).catch(() => false);
         await pg.waitForTimeout(700); detail = await pg.evaluate(extractInPage);
-      } catch (e) { console.log('  상세 읽기 실패', d.DOC_NO, String(e.message).split('\n')[0]); }
-      details[txt(d.DOC_NO)] = detail; cache[txt(d.DOC_NO)] = { sts: txt(d.DOC_STS), gross: detail.gross || 0, net: detail.net || 0, wh: detail.wh || 0, execDate: detail.execDate || '', how: detail.how || '', v: 2, readAt: new Date().toISOString() };
+        if (!(detail.gross > 0) && INCOME_TITLE.test(txt(d.DOC_TITLE))) sk = await pg.evaluate(skeletonInPage).catch(() => null);
+        if (!loaded && !(detail.gross > 0) && !(sk && sk.perm)) failed = '화면이 다 뜨지 않음';
+      } catch (e) { failed = String(e.message).split('\n')[0].slice(0, 80); console.log('  상세 읽기 실패', d.DOC_NO, failed); }
+      details[txt(d.DOC_NO)] = detail; cache[txt(d.DOC_NO)] = Object.assign({ sts: txt(d.DOC_STS), gross: detail.gross || 0, net: detail.net || 0, wh: detail.wh || 0, execDate: detail.execDate || '', how: detail.how || '', v: READER_V, readAt: new Date().toISOString() }, failed ? { failed } : {});
+      if (INCOME_TITLE.test(txt(d.DOC_TITLE))) { diagCnt.income++; if (failed) diagCnt.failed++; else if (detail.gross > 0) diagCnt[detail.how] = (diagCnt[detail.how] || 0) + 1; else diagCnt.zero++;
+        if (!(detail.gross > 0)) diagDocs.push({ no: txt(d.DOC_NO), at: txt(d.CREATED_DT), files: Number(d.FILE_CNT) || 0, failed, sk }); }
       done++; if (done % 5 === 0 || done === toRead.length) console.log(`  읽는 중 ${done}/${toRead.length} (${Math.round((Date.now() - t0) / 1000)}초)`);
     }
     const queue = toRead.slice(); const workers = [];
@@ -102,6 +151,8 @@ async function readBizbox(src, opts) {
       workers.push((async () => { const pg = await context.newPage(); try { while (queue.length) { const d = queue.shift(); await readOne(pg, d); } } finally { await pg.close().catch(() => {}); } })());
     }
     await Promise.all(workers);
+    diagDocs.sort((a, b) => (a.at < b.at ? 1 : -1)); /* 최근 문서부터 */
+    lastDiag = { cnt: diagCnt, docs: diagDocs };
     try { fs.writeFileSync(cacheFile, JSON.stringify(cache)); } catch (e) {}
     const items = [];
     for (const d of docs) {
@@ -127,4 +178,4 @@ async function checkLogin(src) {
     return { loggedIn: !need };
   } finally { await browser.close(); }
 }
-module.exports = { readBizbox, checkLogin };
+module.exports = { readBizbox, checkLogin, getDiag: () => lastDiag };
