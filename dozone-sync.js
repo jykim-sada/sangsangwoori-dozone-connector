@@ -110,7 +110,10 @@ async function sendToApp(appUrl, body) {
   console.log(`${nowIso()} 보냄 ${out.received}건 · 짝지음 ${out.matched.length} · 반영 ${out.applied} · 못 찾음 ${out.unmatched.length} · 결재 중·상신 전 ${out.pending} · 비움 ${(out.cleared || []).length}`);
   out.matched.forEach(m => console.log('  ✓', m.approvalNo, '→', m.no, m.project, m.period, m.execDate || '', m.changed ? '(저장)' : '(변경 없음)'));
   out.unmatched.forEach(u => console.log('  ✗', u.approvalNo, u.title, u.amount, '-', u.reason));
-  fs.appendFileSync(logFile, `${nowIso()} received=${out.received} matched=${out.matched.length} applied=${out.applied} unmatched=${out.unmatched.length} cleared=${(out.cleared || []).length} pending=${out.pending}\n`);
+  /* 웹앱 버튼(5분 확인 작업)은 run-hidden.vbs 가 출력을 sync.log 로 돌려 두어(>> sync.log) 그 파일을 직접 열면 EBUSY 가 난다.
+     예전에는 이 줄이 그대로 던져서, 웹앱에는 이미 보냈는데도 "실패"로 끝나고 마지막 실행이 안 바뀌었다(2026-12-07). 막히면 화면 출력으로 남긴다(그 출력이 곧 sync.log) */
+  const sumLine = `${nowIso()} received=${out.received} matched=${out.matched.length} applied=${out.applied} unmatched=${out.unmatched.length} cleared=${(out.cleared || []).length} pending=${out.pending}`;
+  try { fs.appendFileSync(logFile, sumLine + '\n'); } catch (e) { console.log(sumLine); }
   const src = cfg.source || {};
   writeState(Object.assign({ lastRunAt: nowIso(), lastResult: `받음 ${out.received}·반영 ${out.applied}·못 찾음 ${out.unmatched.length}·결재 중 ${out.pending}`, lastError: '', lastErrorAt: '' }, src.type === 'bizbox' && !args.has('--sample') ? { login: 'ok', loginCheckedAt: nowIso(), loginError: '' } : {}));
   if (due) fs.writeFileSync(stamp, due.today); /* 성공했을 때만 "오늘 돌았다"로 적는다 (실패하면 5분 뒤 다시 시도) */
