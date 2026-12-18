@@ -128,6 +128,7 @@ async function sendToApp(appUrl, body) {
     const c = dg.cnt; const lines = [`금액진단 ${nowIso().slice(0, 16)} 소득문서 새로 읽음 ${c.income}건: 줄 ${c.row || 0}·4칸줄 ${c.row4 || 0}·비율 ${c.ratio || 0}·이체합 ${c.transfer || 0}·0원 ${c.zero}·열기실패 ${c.failed}`];
     dg.docs.slice(0, 3).forEach(d => { const s = d.sk || {}; lines.push(`- ${d.no} 첨부${d.files} 글자${s.len || 0} 표틀${s.frames || 0}${s.perm ? ' 권한없음' : ''} 말:${s.kw || '-'}${d.failed ? ' 실패:' + d.failed : ''} → ${verdict(d.no)}`); if (s.skel) lines.push(s.skel); });
     const text = lines.join('\n'); lines.slice(0, 1).concat(dg.docs.slice(0, 3).map(d => '  ' + d.no + ' → ' + verdict(d.no))).forEach(l => log(l));
+    log(`첨부 이름 읽음 ${c.named || 0}/${c.withFiles || 0}건 · 요청번호 찾음 ${c.refs || 0}건 · 첨부·요청번호로 짝지음 ${out.matched.filter(m => /요청번호|첨부 파일|본문 (총|실)지급액/.test(m.why || '')).length}건`);
     try { fs.writeFileSync(path.join(__dirname, 'amount-diag.txt'), text + '\n'); } catch (e) {}
     writeState({ diag: text.slice(0, 2600), diagAt: nowIso() });
   }

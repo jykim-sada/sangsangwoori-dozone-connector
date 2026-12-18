@@ -109,6 +109,26 @@ function evidenceInPage() {
   const body = document.body ? document.body.innerText : ''; const re = /(?:출금|지출)\s*(?:계좌|통장)[^\d\n]{0,24}(\d[\d-]{8,22}\d)/g; let m; while ((m = re.exec(body))) add(payAccts, m[1]);
   return { payees: payees.slice(0, 200), payAccts: payAccts.slice(0, 10) };
 }
+/* v5: 명단이 길어 본문에 금액·이름을 적지 않은 문서도 짝짓도록, 본문에 적힌 금액들(nums)과 요청번호(refs, 예: R2612-033)를 읽는다 (브라우저 안에서 실행) */
+function bodyInPage() {
+  const t = document.body ? String(document.body.innerText || '') : ''; const nums = [], refs = []; const add = (a, v) => { if (v && a.indexOf(v) < 0) a.push(v); }; let m;
+  const re1 = /(^|[^\d,.\-])(\d{1,3}(?:,\d{3})+)(?!,?\d)(?!-)/g; while ((m = re1.exec(t))) add(nums, Number(m[2].replace(/,/g, '')));
+  const re2 = /(^|[^\d,.\-])(\d{4,9})\s*원/g; while ((m = re2.exec(t))) add(nums, Number(m[2]));
+  (t.toUpperCase().match(/R\d{4}-\d{3,4}(?!\d)/g) || []).forEach(v => add(refs, v));
+  return { nums: nums.filter(v => v >= 1000).slice(0, 80), refs: refs.slice(0, 20), income: /기타소득|사업소득|원천징수|원천세/.test(t.replace(/\s+/g, '')) };
+}
+/* v5: 첨부 파일 이름. 문서 화면 안의 첨부 목록 틀(/gw/ajaxFileUploadProcView.do, "일반첨부파일 9개(95.16 MB) 1. 지급요청서.xlsx (17.33 KB) …")에 적힌 글자만 읽는다.
+   파일은 열지도 내려받지도 않는다. 엑셀 이름과 요청번호가 든 이름만 돌려준다(통장사본·신분증 같은 다른 첨부 이름은 버린다) */
+function filesInPage() {
+  const docs = []; const walk = d => { if (!d || docs.indexOf(d) >= 0) return; docs.push(d); Array.from(d.querySelectorAll('iframe,frame')).forEach(f => { let c = null; try { c = f.contentDocument; } catch (e) {} walk(c); }); }; walk(document);
+  const EXT = /\.(?:xlsx?|xlsm|csv|hwpx?|pdf|docx?|pptx?|zip|jpe?g|png)$/i; const SIZE = /\(\s*[\d.,]+\s*(?:bytes?|[KMG]?B)\s*\)/i; const all = []; let ready = false;
+  const add = v => { const n = String(v || '').replace(/\s+/g, ' ').replace(SIZE, '').trim().replace(/^(?:(?:미리보기|다운로드|저장|보기|삭제)\s*)+/, ''); if (EXT.test(n) && n.length <= 200 && all.indexOf(n) < 0) all.push(n); };
+  docs.forEach(d => { const t = d.body ? String(d.body.innerText || d.body.textContent || '') : ''; if (d !== document && /첨부파일\s*[1-9]\d*\s*개/.test(t)) ready = true;
+    if (SIZE.test(t)) t.replace(/\s+/g, ' ').split(/\(\s*[\d.,]+\s*(?:bytes?|[KMG]?B)\s*\)/i).forEach(add);
+    Array.from(d.querySelectorAll('a,span,td,li,p,div,label')).forEach(x => { if (x.children.length === 0) { const s = x.textContent.trim(); if (s.length <= 220) add(s); } const ti = x.getAttribute('title'); if (ti && ti.length <= 220) add(ti); }); });
+  const keep = all.filter(n => /\.(?:xlsx?|xlsm|csv)$/i.test(n) || /R\d{4}-\d{3}/i.test(n)).map(n => n.replace(/\d{6}\s*-?\s*[1-8]\d{6}/g, '#'));
+  return { ready: ready || all.length > 0, total: all.length, names: keep.slice(0, 30) };
+}
 const INCOME_TITLE = /기타소득|사업소득|원천|강사|강의|인건비|매니저|활동비|수당|사례비/;
 let lastDiag = null; /* 마지막 실행의 금액 진단 (dozone-sync.js 가 sync.log·웹앱 카드 상태로 보낸다) */
 
@@ -148,21 +168,25 @@ async function readBizbox(src, opts) {
     try { cache = JSON.parse(fs.readFileSync(cacheFile, 'utf8')) || {}; } catch (e) { cache = {}; }
     /* 다시 읽는 문서: 새 문서·상태가 바뀐 문서·지난번에 열지 못한 문서(failed). 0원으로 읽힌 소득 문서(제목 기준)는 읽기 방식 v3 로 한 번 더(금액 진단 포함).
        예전에는 화면을 열다 실패해도 0원을 "읽음"으로 기억해 상태가 바뀔 때까지 다시 열지 않았다(2026-12-07 발견) */
-    const READER_V = 4; /* v4: 소득 문서의 출금계좌·예금주도 읽음 → 최근 45일 소득 문서는 한 번 다시 연다 */ const recentFrom = ymd(new Date(Date.now() - 45 * 86400000));
+    const READER_V = 5; /* v4: 소득 문서의 출금계좌·예금주, v5: 첨부 파일 이름·본문 금액·요청번호 → 최근 45일 소득 문서는 한 번 다시 연다 */ const recentFrom = ymd(new Date(Date.now() - 45 * 86400000));
     const toRead = docs.filter(d => { const c = cache[txt(d.DOC_NO)]; if (!c || c.sts !== txt(d.DOC_STS) || c.failed) return true; if ((c.v || 0) >= READER_V) return false; if (INCOME_TITLE.test(txt(d.DOC_TITLE)) && dateStr(d.CREATED_DT) >= recentFrom) return true; if (c.gross > 0 || (c.v || 0) >= 3) return false; return c.v !== 2 || INCOME_TITLE.test(txt(d.DOC_TITLE)); });
     console.log(`상세 읽기: 새로 읽을 문서 ${toRead.length}건, 기억해 둔 문서 ${docs.length - toRead.length}건`);
-    const details = {}; let done = 0; const t0 = Date.now(); const diagDocs = []; const diagCnt = { income: 0, row: 0, ratio: 0, transfer: 0, zero: 0, failed: 0 };
+    const details = {}; let done = 0; const t0 = Date.now(); const diagDocs = []; const diagCnt = { income: 0, row: 0, ratio: 0, transfer: 0, zero: 0, failed: 0, withFiles: 0, named: 0, refs: 0 };
     async function readOne(pg, d) {
-      let detail = { gross: 0, net: 0, wh: 0, execDate: '', how: '' }; let failed = '', sk = null, ev = null;
+      let detail = { gross: 0, net: 0, wh: 0, execDate: '', how: '' }; let failed = '', sk = null, ev = null, bd = null, fl = null; const nFiles = Number(d.FILE_CNT) || 0;
       try {
         await pg.goto(`${base}/eap/ea/docpop/EAAppDocViewPop.do?doc_id=${d.DOC_ID}&form_id=${d.FORM_ID}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
         const loaded = await pg.waitForFunction(() => document.body && document.body.innerText.replace(/\s/g, '').length > 200, null, { timeout: 10000 }).then(() => true).catch(() => false);
         await pg.waitForTimeout(700); detail = await pg.evaluate(extractInPage);
+        bd = await pg.evaluate(bodyInPage).catch(() => null);
+        if (nFiles > 0) { /* 첨부 목록 틀은 본문보다 조금 늦게 뜬다 */ const until = Date.now() + 6000; for (;;) { fl = await pg.evaluate(filesInPage).catch(() => null); if ((fl && fl.ready) || Date.now() > until) break; await pg.waitForTimeout(400); } }
         if (INCOME_TITLE.test(txt(d.DOC_TITLE))) ev = await pg.evaluate(evidenceInPage).catch(() => null);
         if (!(detail.gross > 0) && INCOME_TITLE.test(txt(d.DOC_TITLE))) sk = await pg.evaluate(skeletonInPage).catch(() => null);
         if (!loaded && !(detail.gross > 0) && !(sk && sk.perm)) failed = '화면이 다 뜨지 않음';
       } catch (e) { failed = String(e.message).split('\n')[0].slice(0, 80); console.log('  상세 읽기 실패', d.DOC_NO, failed); }
-      details[txt(d.DOC_NO)] = detail; cache[txt(d.DOC_NO)] = Object.assign({ sts: txt(d.DOC_STS), gross: detail.gross || 0, net: detail.net || 0, wh: detail.wh || 0, execDate: detail.execDate || '', how: detail.how || '', v: READER_V, readAt: new Date().toISOString() }, ev && ev.payees.length ? { payees: ev.payees } : {}, ev && ev.payAccts.length ? { payAccts: ev.payAccts } : {}, failed ? { failed } : {});
+      const inc = INCOME_TITLE.test(txt(d.DOC_TITLE)) || !!(bd && bd.income); const names = fl ? fl.names : []; const refs = (bd ? bd.refs : []).slice(); names.forEach(n => (n.toUpperCase().match(/R\d{4}-\d{3,4}(?!\d)/g) || []).forEach(v => { if (refs.indexOf(v) < 0) refs.push(v); }));
+      if (nFiles > 0 && inc) { diagCnt.withFiles++; if (fl && fl.total) diagCnt.named++; } if (refs.length) diagCnt.refs++;
+      details[txt(d.DOC_NO)] = detail; cache[txt(d.DOC_NO)] = Object.assign({ sts: txt(d.DOC_STS), gross: detail.gross || 0, net: detail.net || 0, wh: detail.wh || 0, execDate: detail.execDate || '', how: detail.how || '', v: READER_V, readAt: new Date().toISOString() }, ev && ev.payees.length ? { payees: ev.payees } : {}, ev && ev.payAccts.length ? { payAccts: ev.payAccts } : {}, refs.length ? { refs } : {}, inc ? { income: true } : {}, inc && names.length ? { files: names } : {}, inc && bd && bd.nums.length ? { nums: bd.nums } : {}, failed ? { failed } : {});
       if (INCOME_TITLE.test(txt(d.DOC_TITLE))) { diagCnt.income++; if (failed) diagCnt.failed++; else if (detail.gross > 0) diagCnt[detail.how] = (diagCnt[detail.how] || 0) + 1; else diagCnt.zero++;
         if (!(detail.gross > 0)) diagDocs.push({ no: txt(d.DOC_NO), at: txt(d.CREATED_DT), files: Number(d.FILE_CNT) || 0, failed, sk }); }
       done++; if (done % 5 === 0 || done === toRead.length) console.log(`  읽는 중 ${done}/${toRead.length} (${Math.round((Date.now() - t0) / 1000)}초)`);
@@ -180,7 +204,7 @@ async function readBizbox(src, opts) {
       const c = cache[txt(d.DOC_NO)] || {}; const detail = details[txt(d.DOC_NO)] || { gross: c.gross || 0, net: c.net || 0, wh: c.wh || 0, execDate: c.execDate || '' };
       /* 결재 중 문서도 보내되 웹앱은 종결(최종 결재권자 승인, DOC_STS 90)된 건만 품의번호로 적고 결재 중은 보류한다. 반려·회수 등은 상태 이름을 보고 웹앱이 품의번호를 비운다. 지급일자는 경영기획실이 엑셀에서 적으므로 시행일자는 참고용 */
       const exec = dateStr(detail.execDate);
-      items.push({ approvalNo: txt(d.DOC_NO), title: txt(d.DOC_TITLE), amount: detail.gross || 0, net: detail.net || 0, wh: detail.wh || 0, date: dateStr(d.CREATED_DT), execDate: exec, status: txt(d.DOC_STSNM) + (exec ? '·시행' : ''), drafter: txt(d.USER_NM), dept: txt(d.DEPT_NM), confirmed: txt(d.DOC_STS) === '90' || !!exec, payees: c.payees || [], payAccts: c.payAccts || [] });
+      items.push({ approvalNo: txt(d.DOC_NO), title: txt(d.DOC_TITLE), amount: detail.gross || 0, net: detail.net || 0, wh: detail.wh || 0, date: dateStr(d.CREATED_DT), execDate: exec, status: txt(d.DOC_STSNM) + (exec ? '·시행' : ''), drafter: txt(d.USER_NM), dept: txt(d.DEPT_NM), confirmed: txt(d.DOC_STS) === '90' || !!exec, payees: c.payees || [], payAccts: c.payAccts || [], ...(c.refs ? { refs: c.refs } : {}), ...(c.income ? { income: true } : {}), ...(c.files ? { files: c.files } : {}), ...(c.nums ? { nums: c.nums } : {}) });
     }
     return items;
   } finally { await browser.close(); }
